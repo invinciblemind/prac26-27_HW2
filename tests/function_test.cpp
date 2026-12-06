@@ -1,4 +1,5 @@
 #include "function.hpp"
+#include "factory.hpp"
 
 #include <gtest/gtest.h>
 
@@ -126,4 +127,167 @@ TEST(Function, PropagatesExceptionsFromCallables) {
 
     EXPECT_THROW(function(0.0), std::runtime_error);
     EXPECT_THROW(function.GetDeriv(0.0), std::logic_error);
+}
+
+TEST(Factory, CreatesIdentity) {
+    const TFunctionFactory factory;
+    const auto function = factory.Create("ident");
+    for (double x : {-3.0, 0.0, 2.5}) {
+        EXPECT_DOUBLE_EQ(function(x), x);
+        EXPECT_DOUBLE_EQ(function.GetDeriv(x), 1.0);
+    }
+    EXPECT_EQ(function.ToString(), "x");
+}
+
+TEST(Factory, CreatesConstant) {
+    const TFunctionFactory factory;
+    const auto function = factory.Create("const", -2.5);
+    for (double x : {-3.0, 0.0, 2.5}) {
+        EXPECT_DOUBLE_EQ(function(x), -2.5);
+        EXPECT_DOUBLE_EQ(function.GetDeriv(x), 0.0);
+    }
+    EXPECT_EQ(function.ToString(), "-2.5");
+}
+
+TEST(Factory, CreatesIntegerPowerFromIntegerArgument) {
+    const TFunctionFactory factory;
+    const auto function = factory.Create("power", 3);
+    EXPECT_DOUBLE_EQ(function(-2.0), -8.0);
+    EXPECT_DOUBLE_EQ(function(0.0), 0.0);
+    EXPECT_DOUBLE_EQ(function(2.0), 8.0);
+    EXPECT_DOUBLE_EQ(function.GetDeriv(-2.0), 12.0);
+    EXPECT_DOUBLE_EQ(function.GetDeriv(0.0), 0.0);
+    EXPECT_DOUBLE_EQ(function.GetDeriv(2.0), 12.0);
+    EXPECT_EQ(function.ToString(), "x^(3)");
+}
+
+TEST(Factory, CreatesFractionalAndNegativePowers) {
+    const TFunctionFactory factory;
+    const auto square_root = factory.Create("power", 0.5);
+    EXPECT_NEAR(square_root(4.0), 2.0, 1e-12);
+    EXPECT_NEAR(square_root.GetDeriv(4.0), 0.25, 1e-12);
+    EXPECT_TRUE(std::isnan(square_root(-1.0)));
+    EXPECT_TRUE(std::isnan(square_root.GetDeriv(-1.0)));
+    EXPECT_TRUE(std::isinf(square_root.GetDeriv(0.0)));
+    EXPECT_EQ(square_root.ToString(), "x^(0.5)");
+
+    const auto inverse = factory.Create("power", -1.0);
+    EXPECT_NEAR(inverse(2.0), 0.5, 1e-12);
+    EXPECT_NEAR(inverse.GetDeriv(2.0), -0.25, 1e-12);
+    EXPECT_TRUE(std::isinf(inverse(0.0)));
+}
+
+TEST(Factory, ZeroPowerHasZeroDerivativeAtZero) {
+    const TFunctionFactory factory;
+    const auto function = factory.Create("power", 0.0);
+    for (double x : {-2.0, 0.0, 2.0}) {
+        EXPECT_DOUBLE_EQ(function(x), 1.0);
+        EXPECT_DOUBLE_EQ(function.GetDeriv(x), 0.0);
+    }
+}
+
+TEST(Factory, CreatesExponential) {
+    const TFunctionFactory factory;
+    const auto function = factory.Create("exp");
+    const double e = 2.718281828459045;
+    EXPECT_NEAR(function(-1.0), 1.0 / e, 1e-12);
+    EXPECT_DOUBLE_EQ(function(0.0), 1.0);
+    EXPECT_NEAR(function(1.0), e, 1e-12);
+    EXPECT_NEAR(function.GetDeriv(-1.0), 1.0 / e, 1e-12);
+    EXPECT_DOUBLE_EQ(function.GetDeriv(0.0), 1.0);
+    EXPECT_NEAR(function.GetDeriv(1.0), e, 1e-12);
+    EXPECT_EQ(function.ToString(), "exp(x)");
+}
+
+TEST(Factory, CreatesPolynomialWithCoefficientsInAscendingOrder) {
+    const TFunctionFactory factory;
+    const auto function = factory.Create("polynomial", {7, 0, 3, 15});
+    EXPECT_DOUBLE_EQ(function(-1.0), -5.0);
+    EXPECT_DOUBLE_EQ(function(0.0), 7.0);
+    EXPECT_DOUBLE_EQ(function(2.0), 139.0);
+    EXPECT_DOUBLE_EQ(function.GetDeriv(-1.0), 39.0);
+    EXPECT_DOUBLE_EQ(function.GetDeriv(0.0), 0.0);
+    EXPECT_DOUBLE_EQ(function.GetDeriv(2.0), 192.0);
+    EXPECT_DOUBLE_EQ(function.GetDeriv(3.0), 423.0);
+    EXPECT_EQ(function.ToString(), "7 + 3*x^2 + 15*x^3");
+}
+
+TEST(Factory, SupportsConstantLinearAndZeroPolynomials) {
+    const TFunctionFactory factory;
+    const auto constant = factory.Create("polynomial", {5});
+    EXPECT_DOUBLE_EQ(constant(-3.0), 5.0);
+    EXPECT_DOUBLE_EQ(constant.GetDeriv(-3.0), 0.0);
+    EXPECT_DOUBLE_EQ(constant.GetDeriv(0.0), 0.0);
+    EXPECT_EQ(constant.ToString(), "5");
+
+    const auto linear = factory.Create("polynomial", {-2, -3, 0});
+    EXPECT_DOUBLE_EQ(linear(2.0), -8.0);
+    EXPECT_DOUBLE_EQ(linear.GetDeriv(2.0), -3.0);
+    EXPECT_DOUBLE_EQ(linear.GetDeriv(0.0), -3.0);
+    EXPECT_EQ(linear.ToString(), "-2 - 3*x");
+
+    const auto zero = factory.Create("polynomial", {0, 0, 0});
+    EXPECT_DOUBLE_EQ(zero(2.0), 0.0);
+    EXPECT_DOUBLE_EQ(zero.GetDeriv(2.0), 0.0);
+    EXPECT_EQ(zero.ToString(), "0");
+}
+
+TEST(Factory, FunctionsOwnParametersAndOutliveFactory) {
+    const auto function = [] {
+        const TFunctionFactory factory;
+        TFunctionFactory::Parameters params = std::vector<double>{1.5, -2.0, 0.5};
+        const auto result = factory.Create("polynomial", params);
+        std::get<std::vector<double>>(params).assign({100.0});
+        return result;
+    }();
+    EXPECT_DOUBLE_EQ(function(3.0), 0.0);
+    EXPECT_DOUBLE_EQ(function.GetDeriv(3.0), 1.0);
+    EXPECT_EQ(function.ToString(), "1.5 - 2*x + 0.5*x^2");
+}
+
+TEST(Factory, RejectsUnknownNames) {
+    const TFunctionFactory factory;
+    for (const std::string type : {"", "sin", "Power"}) {
+        EXPECT_THROW(factory.Create(type), std::logic_error);
+    }
+}
+
+TEST(Factory, RejectsWrongParameterKinds) {
+    const TFunctionFactory factory;
+    const TFunctionFactory::Parameters none = std::monostate{};
+    const TFunctionFactory::Parameters scalar = 2.0;
+    const TFunctionFactory::Parameters coefficients = std::vector<double>{1.0};
+    for (const std::string type : {"ident", "exp"}) {
+        SCOPED_TRACE(type);
+        EXPECT_THROW(factory.Create(type, scalar), std::logic_error);
+        EXPECT_THROW(factory.Create(type, coefficients), std::logic_error);
+    }
+    for (const std::string type : {"const", "power"}) {
+        SCOPED_TRACE(type);
+        EXPECT_THROW(factory.Create(type, none), std::logic_error);
+        EXPECT_THROW(factory.Create(type, coefficients), std::logic_error);
+        EXPECT_THROW(factory.Create(type, {2.0}), std::logic_error);
+    }
+    EXPECT_THROW(factory.Create("polynomial", none), std::logic_error);
+    EXPECT_THROW(factory.Create("polynomial", scalar), std::logic_error);
+}
+
+TEST(Factory, RejectsEmptyPolynomials) {
+    const TFunctionFactory factory;
+    EXPECT_THROW(factory.Create("polynomial", {}), std::logic_error);
+    EXPECT_THROW(factory.Create("polynomial", std::vector<double>{}), std::logic_error);
+}
+
+TEST(Factory, RejectsNonFiniteParameters) {
+    const TFunctionFactory factory;
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (double invalid : {infinity, -infinity, nan}) {
+        for (const std::string type : {"const", "power"}) {
+            SCOPED_TRACE(type);
+            EXPECT_THROW(factory.Create(type, invalid), std::logic_error);
+        }
+        EXPECT_THROW(factory.Create("polynomial", {invalid, 1.0}), std::logic_error);
+        EXPECT_THROW(factory.Create("polynomial", {1.0, invalid}), std::logic_error);
+    }
 }
