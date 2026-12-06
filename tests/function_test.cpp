@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -290,4 +291,204 @@ TEST(Factory, RejectsNonFiniteParameters) {
         EXPECT_THROW(factory.Create("polynomial", {invalid, 1.0}), std::logic_error);
         EXPECT_THROW(factory.Create("polynomial", {1.0, invalid}), std::logic_error);
     }
+}
+
+namespace {
+
+void CheckExpression(const TFunction& expression,
+                     const std::array<double, 3>& values,
+                     const std::array<double, 3>& derivatives,
+                     const std::string& representation) {
+    const std::array<double, 3> points{-2.0, 0.0, 2.0};
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        SCOPED_TRACE(points[i]);
+        EXPECT_NEAR(expression(points[i]), values[i], 1e-12);
+        EXPECT_NEAR(expression.GetDeriv(points[i]), derivatives[i], 1e-12);
+    }
+    EXPECT_EQ(expression.ToString(), representation);
+}
+
+template <typename Unsupported>
+void CheckUnsupportedOperand(const Unsupported& unsupported) {
+    const TFunctionFactory factory;
+    const auto function = factory.Create("ident");
+    EXPECT_THROW(function + unsupported, std::logic_error);
+    EXPECT_THROW(unsupported + function, std::logic_error);
+    EXPECT_THROW(function - unsupported, std::logic_error);
+    EXPECT_THROW(unsupported - function, std::logic_error);
+    EXPECT_THROW(function * unsupported, std::logic_error);
+    EXPECT_THROW(unsupported * function, std::logic_error);
+    EXPECT_THROW(function / unsupported, std::logic_error);
+    EXPECT_THROW(unsupported / function, std::logic_error);
+}
+
+}  // namespace
+
+TEST(Expression, AddsFunctionsAndDerivatives) {
+    const TFunctionFactory factory;
+    const auto f = factory.Create("power", 2);
+    const auto g = factory.Create("polynomial", {1, 2});
+    CheckExpression(f + g, {1.0, 1.0, 9.0}, {-2.0, 2.0, 6.0},
+                    "(x^(2)) + (1 + 2*x)");
+}
+
+TEST(Expression, SubtractsFunctionsAndDerivatives) {
+    const TFunctionFactory factory;
+    const auto f = factory.Create("power", 2);
+    const auto g = factory.Create("polynomial", {1, 2});
+    CheckExpression(f - g, {7.0, -1.0, -1.0}, {-6.0, -2.0, 2.0},
+                    "(x^(2)) - (1 + 2*x)");
+}
+
+TEST(Expression, AppliesProductRule) {
+    const TFunctionFactory factory;
+    const auto f = factory.Create("power", 2);
+    const auto g = factory.Create("polynomial", {1, 2});
+    CheckExpression(f * g, {-12.0, 0.0, 20.0}, {20.0, 0.0, 28.0},
+                    "(x^(2)) * (1 + 2*x)");
+}
+
+TEST(Expression, AppliesQuotientRule) {
+    const TFunctionFactory factory;
+    const auto f = factory.Create("power", 2);
+    const auto g = factory.Create("polynomial", {1, 2});
+    CheckExpression(f / g, {-4.0 / 3.0, 0.0, 0.8}, {4.0 / 9.0, 0.0, 0.48},
+                    "(x^(2)) / (1 + 2*x)");
+}
+
+TEST(Expression, ComputesNestedExpressionFromTemporaryFunctions) {
+    const TFunctionFactory factory;
+    const auto expression =
+        (factory.Create("ident") + factory.Create("const", 2)) *
+        (factory.Create("ident") - factory.Create("const", 1)) /
+        (factory.Create("ident") + factory.Create("const", 1));
+
+    // The expression equals x - 2/(x+1) wherever x != -1.
+    EXPECT_NEAR(expression(0.0), -2.0, 1e-12);
+    EXPECT_NEAR(expression.GetDeriv(0.0), 3.0, 1e-12);
+    EXPECT_NEAR(expression(3.0), 2.5, 1e-12);
+    EXPECT_NEAR(expression.GetDeriv(3.0), 1.125, 1e-12);
+    EXPECT_EQ(expression.ToString(), "(((x) + (2)) * ((x) - (1))) / ((x) + (1))");
+}
+
+TEST(Expression, AcceptsAllBasicFunctionTypesAsOperands) {
+    const TFunctionFactory factory;
+    const auto expression =
+        factory.Create("exp") * factory.Create("power", 0.5) +
+        factory.Create("polynomial", {1, 2}) - factory.Create("const", 3);
+
+    const double e = 2.718281828459045;
+    EXPECT_NEAR(expression(1.0), e, 1e-12);
+    EXPECT_NEAR(expression.GetDeriv(1.0), 1.5 * e + 2.0, 1e-12);
+}
+
+TEST(Expression, AllOperatorsPreserveOperandsAfterReassignmentAndDestruction) {
+    const auto expressions = [] {
+        const TFunctionFactory factory;
+        auto f = factory.Create("power", 2);
+        auto g = factory.Create("polynomial", {1, 1});
+        const std::vector<TFunction> results{f + g, f - g, f * g, f / g};
+        f = factory.Create("const", 100);
+        g = factory.Create("const", 200);
+        return results;
+    }();
+
+    const std::array<double, 4> values{13.0, 5.0, 36.0, 2.25};
+    const std::array<double, 4> derivatives{7.0, 5.0, 33.0, 0.9375};
+    for (std::size_t i = 0; i < expressions.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_NEAR(expressions[i](3.0), values[i], 1e-12);
+        EXPECT_NEAR(expressions[i].GetDeriv(3.0), derivatives[i], 1e-12);
+    }
+}
+
+TEST(Expression, CopiesAndAssignsNestedExpressions) {
+    const TFunctionFactory factory;
+    auto assigned = factory.Create("const", 0);
+    const auto copy = [&] {
+        auto expression = (factory.Create("ident") + factory.Create("const", 2)) *
+                          factory.Create("power", 2);
+        TFunction result(expression);
+        assigned = expression;
+        expression = factory.Create("const", 100);
+        return result;
+    }();
+
+    for (const TFunction* expression : std::array<const TFunction*, 2>{&copy, &assigned}) {
+        EXPECT_NEAR((*expression)(3.0), 45.0, 1e-12);
+        EXPECT_NEAR(expression->GetDeriv(3.0), 39.0, 1e-12);
+        EXPECT_EQ(expression->ToString(), "((x) + (2)) * (x^(2))");
+    }
+}
+
+TEST(Expression, DefersEvaluationUntilValueOrDerivativeIsRequested) {
+    int calls = 0;
+    const TFunction throwing(
+        [&calls](double) -> double {
+            ++calls;
+            throw std::runtime_error("value failed");
+        },
+        [&calls](double) -> double {
+            ++calls;
+            throw std::runtime_error("derivative failed");
+        },
+        "throwing");
+    const TFunctionFactory factory;
+    const auto one = factory.Create("const", 1);
+    const std::vector<TFunction> expressions{
+        throwing + one, throwing - one, throwing * one, throwing / one};
+    EXPECT_EQ(calls, 0);
+    for (const auto& expression : expressions) {
+        EXPECT_THROW(expression(0.0), std::runtime_error);
+        EXPECT_THROW(expression.GetDeriv(0.0), std::runtime_error);
+    }
+    EXPECT_EQ(calls, 8);
+}
+
+TEST(Expression, DivisionByZeroPreservesIEEE754Results) {
+    const TFunctionFactory factory;
+    const auto reciprocal = factory.Create("const", 1) / factory.Create("ident");
+    EXPECT_EQ(reciprocal(0.0), std::numeric_limits<double>::infinity());
+    EXPECT_EQ(reciprocal.GetDeriv(0.0), -std::numeric_limits<double>::infinity());
+
+    const auto undefined = factory.Create("ident") / factory.Create("ident");
+    EXPECT_TRUE(std::isnan(undefined(0.0)));
+    EXPECT_TRUE(std::isnan(undefined.GetDeriv(0.0)));
+}
+
+TEST(Expression, PropagatesNaNFromPowerDomain) {
+    const TFunctionFactory factory;
+    const auto expression = factory.Create("power", 0.5) + factory.Create("const", 1);
+    EXPECT_TRUE(std::isnan(expression(-1.0)));
+    EXPECT_TRUE(std::isnan(expression.GetDeriv(-1.0)));
+}
+
+TEST(Expression, RejectsStringLiteralOnEitherSideOfEachOperator) {
+    CheckUnsupportedOperand("abc");
+}
+
+TEST(Expression, RejectsStringAndPointerOnEitherSideOfEachOperator) {
+    CheckUnsupportedOperand(std::string("abc"));
+    const char* text = "abc";
+    CheckUnsupportedOperand(text);
+}
+
+TEST(Expression, RejectsNumbersOnEitherSideOfEachOperator) {
+    CheckUnsupportedOperand(2);
+    CheckUnsupportedOperand(2.5);
+}
+
+TEST(Expression, RejectsOtherUnsupportedTypesOnEitherSideOfEachOperator) {
+    struct Unsupported {};
+    CheckUnsupportedOperand(Unsupported{});
+    CheckUnsupportedOperand(std::vector<double>{1.0, 2.0});
+    CheckUnsupportedOperand(nullptr);
+}
+
+TEST(Expression, RejectsUnsupportedRvalueOperandsImmediately) {
+    const TFunctionFactory factory;
+    EXPECT_THROW(factory.Create("ident") + std::string("abc"), std::logic_error);
+    EXPECT_THROW(2.0 - factory.Create("ident"), std::logic_error);
+    EXPECT_THROW(factory.Create("ident") * 2, std::logic_error);
+    EXPECT_THROW(std::string("abc") / factory.Create("ident"), std::logic_error);
 }
