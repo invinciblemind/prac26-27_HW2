@@ -6,12 +6,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# The implementation sources will be added when TFunction is implemented.
-add_library(functions INTERFACE)
-target_include_directories(functions INTERFACE
+add_library(functions STATIC src/function.cpp)
+target_include_directories(functions PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
-target_compile_features(functions INTERFACE cxx_std_17)
+target_compile_features(functions PUBLIC cxx_std_17)
 
 include(CTest)
 
