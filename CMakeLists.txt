@@ -10,6 +10,7 @@ add_library(functions STATIC
     src/function.cpp
     src/factory.cpp
     src/basic_functions.cpp
+    src/root.cpp
 )
 target_include_directories(functions PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -34,4 +35,8 @@ if(BUILD_TESTING)
 
     include(GoogleTest)
     gtest_discover_tests(function_tests)
+
+    add_executable(root_tests tests/root_test.cpp)
+    target_link_libraries(root_tests PRIVATE functions GTest::gtest_main)
+    gtest_discover_tests(root_tests)
 endif()
